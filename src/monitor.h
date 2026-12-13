@@ -61,6 +61,7 @@ class Monitor {
 
   public:
     void start(HWND, Page, int);
+    void stop();
     void configure(Page, int, bool minimized = false);
     void refresh(bool clearUsage = false);
     Frame take();

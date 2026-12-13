@@ -12,17 +12,19 @@ void Traffic::merge(Snapshot& s) {
     {
         std::lock_guard guard(lock);
         network.swap(bytes);
-        disk.swap(byThread);
+        diskByTid.swap(byThread);
+        diskByPid.swap(byProcess);
     }
     auto prior = last;
     last = s.tick;
     if (!prior || prior >= last) return;
     const double scale = 1000.0 / (last - prior);
-    if (!byThread.empty())
+    if (!byThread.empty()) {
         for (auto [tid, pid] : s.threadOwners) {
             auto it = byThread.find(tid);
             if (it != byThread.end()) byProcess[pid] += it->second;
         }
+    }
     for (auto& p : s.processes) {
         if (p.cpu < 0) continue; // new or recycled PID
         auto it = bytes.find(p.pid), dt = byProcess.find(p.pid);
@@ -139,7 +141,12 @@ void Monitor::sampleLoop() {
                 publish();
                 first = false;
             }
-            if (!traffic) traffic = std::make_unique<Traffic>();
+            if (!traffic) {
+                traffic = std::make_unique<Traffic>();
+            } else if (!traffic->active() && traffic->lastError() != ERROR_ACCESS_DENIED &&
+                       (requested || reset || (s->tick / 5000 != (s->tick - 1000) / 5000))) {
+                traffic->start();
+            }
             traffic->merge(*s);
             hw = std::make_shared<Hardware>(hardware->sample(*s));
             s->disk = hw->disk;
@@ -204,13 +211,17 @@ void Monitor::catalogLoop() {
     guard.unlock();
     if (SUCCEEDED(co)) CoUninitialize();
 }
-Monitor::~Monitor() {
+void Monitor::stop() {
     {
         std::lock_guard guard(lock);
+        if (stopping) return;
         stopping = true;
         wake.notify_all();
     }
     if (samples.joinable()) samples.join();
     if (inventories.joinable()) inventories.join();
+}
+Monitor::~Monitor() {
+    stop();
 }
 } // namespace tmgr

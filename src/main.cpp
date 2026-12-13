@@ -1572,6 +1572,7 @@ LRESULT Window::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY:
         shutdownAnimationTimer();
+        monitor.stop();
         accessibleClosed(*this);
         search = nullptr;
         regPathEdit = nullptr;
