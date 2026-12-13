@@ -335,7 +335,14 @@ void Window::chrome(HDC dc) {
     }
 
     DrawIconEx(dc, px(15), px(14), appIcon, px(18), px(18), 0, nullptr, DI_NORMAL);
-    text(dc, {px(46), 0, px(215), titleH}, L"YuoTaskManager", bold, c.fg);
+    text(dc, {px(46), 0, px(188), titleH}, L"YuoTaskManager", bold, c.fg);
+    if (elevated && (!IsWindowVisible(search) || searchBox.left > px(238))) {
+        RECT badge{px(176), px(15), px(228), px(33)};
+        if (surf.valid())
+            surf.fillRoundRect(float(badge.left), float(badge.top), float(badge.right - badge.left),
+                               float(badge.bottom - badge.top), float(px(9)), c.accent, dark ? 0.22f : 0.14f);
+        text(dc, badge, L"管理员", captionFont, c.accent, DT_CENTER);
+    }
 
     if ((grid() || page() == Registry) && IsWindowVisible(search)) {
         RECT r = searchBox;
@@ -596,6 +603,7 @@ void Window::toolbar(HDC dc) {
 }
 
 void Window::list(HDC dc) {
+    if (rowH <= 0) return;
     const auto& l = table.layout();
     auto& data = table.rows;
     auto snap = table.frame.snapshot;
@@ -609,6 +617,8 @@ void Window::list(HDC dc) {
     GetClipBox(dc, &dirty);
     first = std::max(first, int(dirty.top - rowTop + l.scroll) / rowH);
     last = std::min(last, int(dirty.bottom - rowTop + l.scroll + rowH - 1) / rowH);
+    first = std::clamp(first, 0, int(data.size()));
+    last = std::clamp(last, first, int(data.size()));
     const int selection = table.index();
     hoverRow = rowAt(mouse);
 
@@ -1080,9 +1090,19 @@ void Window::settings(HDC dc) {
     }
 
     drawToggleCard(ToggleAutostart, 0xe7e8, L"开机自动启动",
-                   integration.autostart ? L"已启用 · 登录 Windows 时静默常驻托盘，按快捷键即可秒开"
-                                         : L"登录 Windows 时静默启动到系统托盘，随时秒开且几乎零占用",
+                   integration.autostart
+                       ? (hasElevatedAutostartTask()
+                              ? L"已启用（管理员静默自启）· 登录 Windows 免弹窗驻留托盘"
+                              : L"已启用 · 登录 Windows 时静默常驻托盘，按快捷键即可秒开")
+                       : L"登录 Windows 时静默启动到系统托盘，随时秒开且几乎零占用",
                    integration.autostart, integration.autostart, false);
+
+    drawToggleCard(TogglePreferAdmin, 0xea18, L"始终以管理员身份运行",
+                   options.preferAdmin
+                       ? (elevated ? L"已记忆并在管理员模式下运行 · 完整 ETW 流量、防火墙断网与系统注册表编辑可用"
+                                   : L"已记忆 · 下次启动将自动请求管理员权限（切换到管理员模式时也会自动记住）")
+                       : L"开启后记忆管理员模式，下次启动自动进入管理员模式（开启自启时可免弹窗高权限自启）",
+                   options.preferAdmin, options.preferAdmin && elevated, !elevated);
 
     {
         const Str repSub = integration.replacedTaskMgr

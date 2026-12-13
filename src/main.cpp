@@ -144,6 +144,7 @@ void Options::read(Table& table, PerformanceView& perf, RegistryView& reg) {
     top = readOption(L"Top", 0, 0, 1, root) != 0;
     minOnUse = readOption(L"MinOnUse", 1, 0, 1, root) != 0;
     promptEco = readOption(L"PromptEco", 1, 0, 1, root) != 0;
+    preferAdmin = readOption(L"PreferAdmin", 0, 0, 1, root) != 0;
     table.grouped = readOption(L"Group", 1, 0, 1, root) != 0;
     table.allHistory = readOption(L"History", 0, 0, 1, root) != 0;
     for (int i = 0; i < Settings; ++i) {
@@ -178,6 +179,7 @@ void Options::save(Table& table, const PerformanceView& perf, const RegistryView
     writeOption(L"Top", top);
     writeOption(L"MinOnUse", minOnUse);
     writeOption(L"PromptEco", promptEco);
+    writeOption(L"PreferAdmin", preferAdmin ? 1 : 0);
     writeOption(L"Group", table.grouped);
     writeOption(L"History", table.allHistory);
     for (int i = 0; i < Settings; ++i) {
@@ -639,7 +641,8 @@ bool Window::stepAnimation(double dt) {
     // 11. Settings checkbox & Fluent toggle switch smooth animations
     if (page() == Settings) {
         const std::pair<int, bool> boxes[] = {
-            {ToggleAutostart, integration.autostart}, {ToggleReplaceTaskMgr, integration.replacedTaskMgr},
+            {ToggleAutostart, integration.autostart}, {TogglePreferAdmin, options.preferAdmin},
+            {ToggleReplaceTaskMgr, integration.replacedTaskMgr},
             {Topmost, options.top},                   {MinimizeOnUse, options.minOnUse},
             {HideOnMinimize, options.hide},           {PromptEco, options.promptEco},
             {Grouping, table.grouped},                {AllHistory, table.allHistory}};
@@ -846,7 +849,7 @@ void Window::update() {
         return;
     }
     table.frame = std::move(next);
-    if (hwChanged && table.frame.hardware) perf.onNewHardware(table.frame.hardware.get());
+    if (hwChanged && table.frame.hardware) perf.onNewHardware(table.frame.hardware);
     table.rebuild();
     if (!IsIconic(hwnd) && page() != Settings) {
         if (hasResources(page()) || (page() == Performance && hwChanged)) kickAnimation();
@@ -1607,6 +1610,11 @@ int Window::run(HINSTANCE inst, int show, bool startInTray) {
             CloseHandle(token);
         }
     }
+    // If running elevated with remembered admin mode + autostart enabled, silently ensure elevated logon task.
+    if (elevated && options.preferAdmin && integration.autostart && !hasElevatedAutostartTask()) {
+        syncAutostartElevation(nullptr, true);
+        refreshIntegration();
+    }
     appIcon = LoadIconW(inst, MAKEINTRESOURCEW(101));
     WNDCLASSEXW wc{sizeof(wc)};
     wc.style = CS_DBLCLKS;
@@ -1704,6 +1712,10 @@ int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
         code = int(tmgr::applyNetBlockDirect(argv[2], false).error);
     } else if (argIs(1, L"--net-clear-all")) {
         code = int(tmgr::clearAllNetBlocksDirect().error);
+    } else if (argIs(1, L"--autostart-task-on") && argc >= 3) {
+        code = int(tmgr::applyElevatedAutostartDirect(argv[2], true).error);
+    } else if (argIs(1, L"--autostart-task-off")) {
+        code = int(tmgr::applyElevatedAutostartDirect({}, false).error);
     } else if (argIs(1, L"--install-quiet")) {
         code = int(tmgr::installApp(false, true).error);
     } else if (argIs(1, L"--uninstall")) {
@@ -1745,12 +1757,13 @@ int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
         bool startInTray = false;
         bool elevatedUpgrade = false;
         bool replaceInstance = false;
+        bool noAutoElevate = false;
         for (int i = 1; i < argc; ++i) {
             if (_wcsicmp(argv[i], L"--autostart") == 0) startInTray = true;
             if (_wcsicmp(argv[i], L"--elevated-upgrade") == 0) elevatedUpgrade = true;
             if (_wcsicmp(argv[i], L"--replace-instance") == 0) replaceInstance = true;
+            if (_wcsicmp(argv[i], L"--no-auto-elevate") == 0) noAutoElevate = true;
         }
-        // Check if current process is elevated so an elevated relaunch can take over cleanly.
         bool selfElevated = false;
         if (HANDLE tok = nullptr; OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
             TOKEN_ELEVATION ev{};
@@ -1758,6 +1771,60 @@ int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
             if (GetTokenInformation(tok, TokenElevation, &ev, sizeof(ev), &bytes))
                 selfElevated = ev.TokenIsElevated != 0;
             CloseHandle(tok);
+        }
+        // Check remembered admin mode preference before creating the window.
+        bool preferAdmin = false;
+        {
+            DWORD v = 0, sz = sizeof(v);
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\YuoTaskManager", L"PreferAdmin", RRF_RT_REG_DWORD, nullptr,
+                             &v, &sz) == ERROR_SUCCESS)
+                preferAdmin = v != 0;
+        }
+        if (preferAdmin && !selfElevated && !startInTray && !noAutoElevate) {
+            // If an existing window is already elevated, just wake it without prompting UAC.
+            bool existingIsElevated = false;
+            if (!replaceInstance) {
+                if (HWND existing = FindWindowW(tmgr::AppWindowClass, nullptr)) {
+                    DWORD pid = 0;
+                    GetWindowThreadProcessId(existing, &pid);
+                    if (pid) {
+                        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+                            HANDLE tok = nullptr;
+                            if (OpenProcessToken(h, TOKEN_QUERY, &tok)) {
+                                TOKEN_ELEVATION ev{};
+                                DWORD bytes = 0;
+                                if (GetTokenInformation(tok, TokenElevation, &ev, sizeof(ev), &bytes))
+                                    existingIsElevated = ev.TokenIsElevated != 0;
+                                CloseHandle(tok);
+                            }
+                            CloseHandle(h);
+                        } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+                            // Standard process cannot open elevated process handle -> existing instance IS elevated.
+                            existingIsElevated = true;
+                        }
+                    }
+                }
+            }
+            if (existingIsElevated && tmgr::activateExistingInstance(false, false)) {
+                code = 0;
+                goto exit_main;
+            }
+            const tmgr::Str selfPath = tmgr::currentExePath();
+            if (!selfPath.empty()) {
+                SHELLEXECUTEINFOW sei{};
+                sei.cbSize = sizeof(sei);
+                sei.fMask = SEE_MASK_FLAG_NO_UI;
+                sei.lpVerb = L"runas";
+                sei.lpFile = selfPath.c_str();
+                sei.lpParameters =
+                    replaceInstance ? L"--replace-instance --no-auto-elevate" : L"--elevated-upgrade --no-auto-elevate";
+                sei.nShow = SW_SHOWNORMAL;
+                if (ShellExecuteExW(&sei)) {
+                    code = 0;
+                    goto exit_main;
+                }
+                // User cancelled UAC or elevation unavailable: gracefully continue in standard mode.
+            }
         }
         // If already running, wake and focus the existing window instead of spawning duplicates.
         if (replaceInstance) {
@@ -1776,7 +1843,7 @@ int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
             code = app.run(inst, show, startInTray);
         }
     }
-
+exit_main:
     if (argv) LocalFree(argv);
     if (gdiplusOk) Gdiplus::GdiplusShutdown(gdiplusToken);
     if (SUCCEEDED(co)) OleUninitialize();

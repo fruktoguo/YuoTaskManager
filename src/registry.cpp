@@ -931,15 +931,17 @@ Result RegistryView::renameSubKeyInteractive(HWND owner) {
         return {};
     if (_wcsicmp(ps.text.c_str(), selectedNode->name.c_str()) == 0) return {};
 
+    const Str oldName = selectedNode->name;
     RegNode* parent = selectedNode->parent;
     RegHandle parentKey;
     DWORD err = RegOpenKeyExW(parent->root, parent->subPath.empty() ? nullptr : parent->subPath.c_str(), 0,
                               KEY_WRITE | KEY_WOW64_64KEY, &parentKey.h);
     if (err != ERROR_SUCCESS) return {err, L"无法打开父键进行重命名。"};
-    err = RegRenameKey(parentKey, selectedNode->name.c_str(), ps.text.c_str());
+    err = RegRenameKey(parentKey, oldName.c_str(), ps.text.c_str());
     if (err != ERROR_SUCCESS)
         return {err, err == ERROR_ACCESS_DENIED ? L"重命名失败：需要管理员权限或目标项正被占用。" : L"无法重命名注册表子项。"};
 
+    selectedNode = parent;
     loadChildren(*parent);
     parent->expanded = true;
     rebuildVisible();
@@ -960,16 +962,18 @@ Result RegistryView::deleteSubKeyInteractive(HWND owner) {
     if (highRisk) body = L"【高危系统路径警告】删除系统核心注册表项可能导致 Windows 无法启动！\n\n" + body;
     if (!confirmDialog(owner, L"确定要永久删除此注册表项吗？", body, L"永久删除", true)) return {};
 
+    const Str delName = selectedNode->name;
     RegNode* parent = selectedNode->parent;
     RegHandle parentKey;
     DWORD err = RegOpenKeyExW(parent->root, parent->subPath.empty() ? nullptr : parent->subPath.c_str(), 0,
                               DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_WOW64_64KEY, &parentKey.h);
     if (err != ERROR_SUCCESS) return {err, L"无法打开父键进行删除。"};
-    err = RegDeleteTreeW(parentKey, selectedNode->name.c_str());
-    if (err == ERROR_SUCCESS) err = RegDeleteKeyExW(parentKey, selectedNode->name.c_str(), KEY_WOW64_64KEY, 0);
+    err = RegDeleteTreeW(parentKey, delName.c_str());
+    if (err == ERROR_SUCCESS) err = RegDeleteKeyExW(parentKey, delName.c_str(), KEY_WOW64_64KEY, 0);
     if (err != ERROR_SUCCESS)
         return {err, err == ERROR_ACCESS_DENIED ? L"删除失败：需要管理员权限或目标受系统保护。" : L"无法删除注册表子项。"};
 
+    selectedNode = parent;
     loadChildren(*parent);
     rebuildVisible();
     selectNode(parent, true);

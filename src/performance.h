@@ -34,7 +34,7 @@ struct PerformanceView {
     void endBarDrag();
     bool isBarDragging() const { return barDragging; }
 
-    void onNewHardware(const Hardware* hw);
+    void onNewHardware(const std::shared_ptr<const Hardware>& hw);
     void onThemeOrPageEnter();
     bool step(double dt, const Hardware* hw, POINT mouse, RECT area, UINT dpi);
 
@@ -56,7 +56,7 @@ struct PerformanceView {
     Spring pillY{0.0, 0.0, 0.0, 28.0, 0.84, 0.2, false};
     float detailProgress = 1.f;
     double sampleBlend = 1.0;
-    const Hardware* lastHardware = nullptr;
+    std::shared_ptr<const Hardware> lastHardware;
     double memSmooth = -1.0;
     std::unordered_map<int, float> cardHover;
     std::unordered_map<Str, std::vector<double>> prevValues;

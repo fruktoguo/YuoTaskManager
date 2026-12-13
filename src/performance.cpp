@@ -713,10 +713,10 @@ bool PerformanceView::click(POINT pt, const Hardware& hw) {
     return true;
 }
 
-void PerformanceView::onNewHardware(const Hardware* hw) {
+void PerformanceView::onNewHardware(const std::shared_ptr<const Hardware>& hw) {
     if (!hw) return;
     applySavedDevice(*hw);
-    if (lastHardware && lastHardware != hw) {
+    if (lastHardware && lastHardware.get() != hw.get()) {
         prevValues.clear();
         prevSecondary.clear();
         prevCeilings.clear();

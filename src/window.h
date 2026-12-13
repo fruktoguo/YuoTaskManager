@@ -78,6 +78,7 @@ enum Command {
     UninstallApp,
     OpenInstallDir,
     ToggleAutostart,
+    TogglePreferAdmin,
     ToggleReplaceTaskMgr,
     ToggleNetBlock,
     ManageNetBlocks,
@@ -115,7 +116,7 @@ enum Command {
 };
 struct Options {
     int theme = 0, rate = 1, initial = 0, width = 1224, height = 818;
-    bool narrow = false, top = false, hide = false, minOnUse = true, promptEco = true;
+    bool narrow = false, top = false, hide = false, minOnUse = true, promptEco = true, preferAdmin = false;
     void read(Table& table, PerformanceView& perf, RegistryView& reg);
     void save(Table& table, const PerformanceView& perf, const RegistryView& reg) const;
 };

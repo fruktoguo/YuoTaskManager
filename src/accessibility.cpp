@@ -129,6 +129,9 @@ struct View {
                 case ToggleAutostart:
                     checkbox(L"开机自动启动", w.integration.autostart);
                     break;
+                case TogglePreferAdmin:
+                    checkbox(L"始终以管理员身份运行", w.options.preferAdmin);
+                    break;
                 case ToggleReplaceTaskMgr:
                     checkbox(L"替换系统任务管理器 (Ctrl+Shift+Esc)", w.integration.replacedTaskMgr);
                     break;

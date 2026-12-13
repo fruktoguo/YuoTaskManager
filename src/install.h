@@ -34,8 +34,11 @@ IntegrationStatus queryIntegrationStatus();
 Result installApp(bool createDesktopShortcut, bool enableAutostart);
 Result uninstallApp(HWND owner, bool& needSelfExit);
 
-// Autostart (HKCU\...\Run + clear StartupApproved disabled flag).
-Result setAutostart(bool enable, const Str& targetExe = {});
+// Autostart (HKCU\...\Run + clear StartupApproved disabled flag; supports elevated Task Scheduler when preferAdmin).
+Result setAutostart(bool enable, const Str& targetExe = {}, bool elevatedTask = false, HWND owner = nullptr);
+Result syncAutostartElevation(HWND owner, bool preferAdmin);
+Result applyElevatedAutostartDirect(const Str& targetExe, bool enable);
+bool hasElevatedAutostartTask();
 
 // Replace / restore system Task Manager (Ctrl+Shift+Esc, Ctrl+Alt+Del, taskbar right-click, taskmgr.exe)
 // via official Windows IFEO Debugger registry entry. Automatically elevates via UAC when needed.

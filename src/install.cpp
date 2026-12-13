@@ -33,6 +33,9 @@ constexpr wchar_t exeFileName[] = L"YuoTaskManager.exe";
 constexpr wchar_t legacyExeFileName[] = L"TaskManager.exe";
 constexpr wchar_t shortcutName[] = L"YuoTaskManager.lnk";
 constexpr wchar_t legacyShortcutName[] = L"任务管理器 (Vibe).lnk";
+constexpr wchar_t autostartTaskName[] = L"YuoTaskManagerAutostart";
+constexpr wchar_t taskCacheSubkey[] =
+    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\YuoTaskManagerAutostart";
 
 struct RegKey {
     HKEY h{};
@@ -262,7 +265,35 @@ bool ensureDirectoryRecursive(const Str& dir) {
     return err == ERROR_SUCCESS || err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS;
 }
 
+bool runSchtasksSilent(const Str& args, DWORD& outCode) {
+    outCode = ERROR_GEN_FAILURE;
+    wchar_t sysDir[MAX_PATH]{};
+    const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    const Str exe = (n && n < MAX_PATH) ? (Str(sysDir, n) + L"\\schtasks.exe") : L"schtasks.exe";
+    Str cmd = quotePath(exe) + L" " + args;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        outCode = GetLastError();
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 10000);
+    GetExitCodeProcess(pi.hProcess, &outCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return outCode == 0;
+}
+
 } // namespace
+
+bool hasElevatedAutostartTask() {
+    RegKey key;
+    return RegOpenKeyExW(HKEY_LOCAL_MACHINE, taskCacheSubkey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key.h) ==
+           ERROR_SUCCESS;
+}
 
 Str currentExePath() {
     wchar_t buf[32768]{};
@@ -316,6 +347,7 @@ IntegrationStatus queryIntegrationStatus() {
         const Str token = extractFirstToken(runCmd);
         st.autostart = !token.empty() && fileExists(token) && !isStartupApprovedDisabled();
     }
+    if (!st.autostart && hasElevatedAutostartTask()) st.autostart = true;
 
     Str dbg;
     if (readRegString(HKEY_LOCAL_MACHINE, ifeoKeyPath, L"Debugger", dbg, KEY_WOW64_64KEY) && !dbg.empty()) {
@@ -327,10 +359,31 @@ IntegrationStatus queryIntegrationStatus() {
     return st;
 }
 
-Result setAutostart(bool enable, const Str& targetExe) {
+Result applyElevatedAutostartDirect(const Str& targetExe, bool enable) {
+    DWORD code = 0;
+    if (!enable) {
+        runSchtasksSilent(Str(L"/Delete /F /TN ") + quotePath(autostartTaskName), code);
+        return {};
+    }
+    const Str clean = stripQuotes(targetExe);
+    if (!fileExists(clean)) return {ERROR_FILE_NOT_FOUND, L"找不到可执行文件，无法配置高权限开机自启。"};
+    const Str trArg = L"\"\\\"" + clean + L"\\\" --autostart\"";
+    const Str args = Str(L"/Create /F /SC ONLOGON /RL HIGHEST /TN ") + quotePath(autostartTaskName) + L" /TR " + trArg;
+    if (!runSchtasksSilent(args, code))
+        return {code ? code : ERROR_GEN_FAILURE, L"无法创建高权限开机自启计划任务（需要管理员权限）。"};
+    return {};
+}
+
+Result setAutostart(bool enable, const Str& targetExe, bool elevatedTask, HWND owner) {
     if (!enable) {
         DWORD err = deleteRegValue(HKEY_CURRENT_USER, runKeyPath, runValueName);
         deleteRegValue(HKEY_CURRENT_USER, approvedRunKeyPath, runValueName);
+        if (hasElevatedAutostartTask()) {
+            if (isElevatedSelf())
+                applyElevatedAutostartDirect({}, false);
+            else
+                runElevatedHelper(owner, L"--autostart-task-off", L"无法移除高权限开机自启任务。");
+        }
         if (err != ERROR_SUCCESS) return {err, L"无法移除开机自启项。"};
         return {};
     }
@@ -338,11 +391,44 @@ Result setAutostart(bool enable, const Str& targetExe) {
                         ? (fileExists(defaultInstalledExe()) ? defaultInstalledExe() : currentExePath())
                         : targetExe;
     if (!fileExists(exe)) return {ERROR_FILE_NOT_FOUND, L"找不到可执行文件，无法设置开机自启。"};
+    if (elevatedTask) {
+        Result tr = isElevatedSelf()
+                        ? applyElevatedAutostartDirect(exe, true)
+                        : runElevatedHelper(owner, L"--autostart-task-on " + quotePath(exe),
+                                            L"无法创建高权限开机自启任务。");
+        if (!tr.error) {
+            deleteRegValue(HKEY_CURRENT_USER, runKeyPath, runValueName);
+            deleteRegValue(HKEY_CURRENT_USER, approvedRunKeyPath, runValueName);
+            return {};
+        }
+        if (tr.error == ERROR_CANCELLED) return tr;
+        // Fallback to standard HKCU\Run if Task Scheduler service is disabled.
+    }
+    if (hasElevatedAutostartTask() && isElevatedSelf()) applyElevatedAutostartDirect({}, false);
     const Str cmd = quotePath(exe) + L" --autostart";
     DWORD err = writeRegString(HKEY_CURRENT_USER, runKeyPath, runValueName, cmd);
     if (err != ERROR_SUCCESS) return {err, L"无法写入开机自启注册表项。"};
-    // Clear any prior disabled bit in StartupApproved so Windows honors the new autostart state.
     deleteRegValue(HKEY_CURRENT_USER, approvedRunKeyPath, runValueName);
+    return {};
+}
+
+Result syncAutostartElevation(HWND owner, bool preferAdmin) {
+    const auto st = queryIntegrationStatus();
+    if (!st.autostart) return {};
+    const Str exe = st.installed ? st.installedExe : st.currentExe;
+    if (preferAdmin) {
+        if (!hasElevatedAutostartTask()) return setAutostart(true, exe, true, owner);
+        return {};
+    }
+    if (hasElevatedAutostartTask()) {
+        if (isElevatedSelf())
+            applyElevatedAutostartDirect({}, false);
+        else {
+            auto r = runElevatedHelper(owner, L"--autostart-task-off", L"无法移除高权限开机自启任务。");
+            if (r.error) return r;
+        }
+        return setAutostart(true, exe, false, owner);
+    }
     return {};
 }
 
@@ -529,8 +615,8 @@ Result uninstallApp(HWND owner, bool& needSelfExit) {
         if (r.error) return r;
     }
 
-    // 2. Remove autostart & Uninstall registry entry.
-    setAutostart(false);
+    // 2. Remove autostart (including elevated task if present) & Uninstall registry entry.
+    setAutostart(false, {}, false, owner);
     RegDeleteTreeW(HKEY_CURRENT_USER, uninstallKeyPath);
     RegDeleteTreeW(HKEY_CURRENT_USER, settingsRegPath);
     RegDeleteTreeW(HKEY_CURRENT_USER, legacySettingsRegPath);

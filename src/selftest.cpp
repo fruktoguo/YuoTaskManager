@@ -314,6 +314,13 @@ void firewallAndRegistryChecks(const Frame& frame) {
         p.applySavedDevice(*frame.hardware);
         require(p.selected == 1 && p.selectedDeviceKey(frame.hardware.get()) == frame.hardware->devices[1].key,
                 "perf saved device restore");
+        // Regression test for UAF when previous shared_ptr<Hardware> is replaced by a fresh sample.
+        auto firstSample = std::make_shared<Hardware>(*frame.hardware);
+        p.onNewHardware(firstSample);
+        firstSample.reset(); // Release external ref; PerformanceView must still hold it safely.
+        auto secondSample = std::make_shared<Hardware>(*frame.hardware);
+        p.onNewHardware(secondSample);
+        secondSample.reset();
     }
 }
 } // namespace

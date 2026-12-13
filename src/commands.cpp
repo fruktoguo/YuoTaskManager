@@ -683,9 +683,47 @@ void Window::doCommand(int cmd) {
             refreshIntegration();
             const bool next = !integration.autostart;
             const Str target = integration.installed ? integration.installedExe : integration.currentExe;
-            auto r = setAutostart(next, target);
-            if (r.error) showError(hwnd, r.detail, r.error);
+            auto r = setAutostart(next, target, options.preferAdmin, hwnd);
+            if (r.error && r.error != ERROR_CANCELLED) showError(hwnd, r.detail, r.error);
             refreshIntegration();
+            kickAnimation();
+            return;
+        }
+        if (cmd == TogglePreferAdmin) {
+            const bool next = !options.preferAdmin;
+            options.preferAdmin = next;
+            saveOptions();
+            if (next) {
+                if (!elevated) {
+                    wchar_t path[32768];
+                    if (GetModuleFileNameW(nullptr, path, 32768)) {
+                        SHELLEXECUTEINFOW exec{sizeof(exec)};
+                        exec.fMask = SEE_MASK_FLAG_NO_UI;
+                        exec.hwnd = hwnd;
+                        exec.lpVerb = L"runas";
+                        exec.lpFile = path;
+                        exec.lpParameters = L"--elevated-upgrade --no-auto-elevate";
+                        exec.nShow = SW_SHOWNORMAL;
+                        if (!ShellExecuteExW(&exec)) {
+                            const DWORD err = GetLastError();
+                            if (err == ERROR_CANCELLED) {
+                                options.preferAdmin = false;
+                                saveOptions();
+                            } else {
+                                showError(hwnd, L"无法切换至管理员模式。", err);
+                            }
+                        }
+                    }
+                } else {
+                    auto r = syncAutostartElevation(hwnd, true);
+                    if (r.error && r.error != ERROR_CANCELLED) showError(hwnd, r.detail, r.error);
+                    refreshIntegration();
+                }
+            } else {
+                auto r = syncAutostartElevation(hwnd, false);
+                if (r.error && r.error != ERROR_CANCELLED) showError(hwnd, r.detail, r.error);
+                refreshIntegration();
+            }
             kickAnimation();
             return;
         }
@@ -740,8 +778,27 @@ void Window::doCommand(int cmd) {
             return;
         }
         if (cmd == Admin && !elevated) {
+            options.preferAdmin = true;
+            saveOptions();
             wchar_t path[32768];
-            if (GetModuleFileNameW(nullptr, path, 32768)) shell(hwnd, path, true, L"--elevated-upgrade");
+            if (GetModuleFileNameW(nullptr, path, 32768)) {
+                SHELLEXECUTEINFOW exec{sizeof(exec)};
+                exec.fMask = SEE_MASK_FLAG_NO_UI;
+                exec.hwnd = hwnd;
+                exec.lpVerb = L"runas";
+                exec.lpFile = path;
+                exec.lpParameters = L"--elevated-upgrade --no-auto-elevate";
+                exec.nShow = SW_SHOWNORMAL;
+                if (!ShellExecuteExW(&exec)) {
+                    const DWORD err = GetLastError();
+                    if (err == ERROR_CANCELLED) {
+                        options.preferAdmin = false;
+                        saveOptions();
+                    } else {
+                        showError(hwnd, L"无法以管理员身份运行。", err);
+                    }
+                }
+            }
             return;
         }
         if (cmd == RestoreDefaults) {
