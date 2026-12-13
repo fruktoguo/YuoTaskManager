@@ -1,0 +1,30 @@
+#pragma once
+
+#define IDD_TM_RUN          24100
+#define IDD_TM_AFFINITY     24101
+#define IDD_TM_NET_RULES    24102
+#define IDD_TM_REG_KEY      24103
+#define IDD_TM_REG_VALUE    24104
+
+#define IDC_TM_RUN_ICON     24110
+#define IDC_TM_COMMAND      24111
+#define IDC_TM_ELEVATE      24112
+#define IDC_TM_BROWSE       24113
+#define IDC_TM_TARGET       24120
+#define IDC_TM_ALL_CPUS     24121
+#define IDC_TM_CPU_LIST     24122
+
+#define IDC_TM_NET_INFO     24130
+#define IDC_TM_NET_LIST     24131
+#define IDC_TM_NET_UNBLOCK  24132
+#define IDC_TM_NET_CLEAR    24133
+
+#define IDC_TM_REG_KEY_PROMPT 24140
+#define IDC_TM_REG_KEY_EDIT   24141
+
+#define IDC_TM_REG_VAL_NAME 24150
+#define IDC_TM_REG_VAL_TYPE 24151
+#define IDC_TM_REG_VAL_HEX  24152
+#define IDC_TM_REG_VAL_DEC  24153
+#define IDC_TM_REG_VAL_DATA 24154
+#define IDC_TM_REG_VAL_HINT 24155
